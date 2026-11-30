@@ -1,0 +1,165 @@
+services:
+  # ==========================================
+  # 1. Jellyfin - 影音媒體串流伺服器
+  # ==========================================
+  jellyfin:
+    image: docker.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    userns_mode: keep-id
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - jellyfin_config:/config:Z
+      # SMB 掛載：Rootful 模式使用具名 Volume smb_media；Rootless 模式使用宿主機掛載路徑 (如 /mnt/smb/media)
+      - ${SMB_MEDIA_MOUNT:-smb_media}:/data/media:rw
+    ports:
+      - "${JELLYFIN_PORT:-8096}:8096"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 2. qBittorrent - BT 下載器
+  # ==========================================
+  qbittorrent:
+    image: docker.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    userns_mode: keep-id
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+      - WEBUI_PORT=8080
+      - TORRENTING_PORT=${QBIT_TORRENT_PORT:-6881}
+    volumes:
+      - qbittorrent_config:/config:Z
+      - ${SMB_MEDIA_MOUNT:-smb_media}:/data/media:rw
+    ports:
+      - "${QBIT_WEBUI_PORT:-8080}:8080"
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}"
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}/udp"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 3. Prowlarr - 來源抓取與索引管理
+  # ==========================================
+  prowlarr:
+    image: docker.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    userns_mode: keep-id
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - prowlarr_config:/config:Z
+    ports:
+      - "${PROWLARR_PORT:-9696}:9696"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 4. Sonarr - 影集與動漫番劇自動歸檔
+  # ==========================================
+  sonarr:
+    image: docker.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    userns_mode: keep-id
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - sonarr_config:/config:Z
+      - ${SMB_MEDIA_MOUNT:-smb_media}:/data/media:rw
+    ports:
+      - "${SONARR_PORT:-8989}:8989"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 5. Radarr - 電影與動畫電影自動歸檔
+  # ==========================================
+  radarr:
+    image: docker.io/linuxserver/radarr:latest
+    container_name: radarr
+    userns_mode: keep-id
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - radarr_config:/config:Z
+      - ${SMB_MEDIA_MOUNT:-smb_media}:/data/media:rw
+    ports:
+      - "${RADARR_PORT:-7878}:7878"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 6. Seerr (原 Jellyseerr) - 搜片與點片前台
+  # ==========================================
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: seerr
+    init: true
+    userns_mode: keep-id
+    environment:
+      - LOG_LEVEL=info
+      - TZ=${TZ:-Asia/Taipei}
+      - PORT=5055
+    volumes:
+      - seerr_config:/app/config:Z
+    ports:
+      - "${SEERR_PORT:-5055}:5055"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - media_net
+    restart: unless-stopped
+
+volumes:
+  # 6 個本機具名設定 Volume (SQLite WAL 保證效能與穩定)
+  jellyfin_config:
+    name: jellyfin_config
+  qbittorrent_config:
+    name: qbittorrent_config
+  prowlarr_config:
+    name: prowlarr_config
+  sonarr_config:
+    name: sonarr_config
+  radarr_config:
+    name: radarr_config
+  seerr_config:
+    name: seerr_config
+
+  # Rootful 模式 (sudo podman compose) CIFS 具名掛載
+  # 若使用 Rootless 模式，請參考 PODMAN_GUIDE.md 透過主機掛載並設定 SMB_MEDIA_MOUNT=/mnt/smb/media
+  smb_media:
+    name: smb_media
+    driver: local
+    driver_opts:
+      type: cifs
+      device: "${SMB_SHARE_PATH:-//192.168.0.21/media}"
+      o: "username=${SMB_USER:-docker},password=${SMB_PASS:-Aa101057},uid=${PUID:-1000},gid=${PGID:-1000},file_mode=0775,dir_mode=0775,iocharset=utf8,vers=${SMB_VERSION:-3.0},nobrl,cache=none,rw"
+
+  smb_config_backup:
+    name: smb_config_backup
+    driver: local
+    driver_opts:
+      type: cifs
+      device: "${SMB_BACKUP_PATH:-//192.168.0.21/docker/jellyfin-arr-stack-backups}"
+      o: "username=${SMB_USER:-docker},password=${SMB_PASS:-Aa101057},uid=${PUID:-1000},gid=${PGID:-1000},file_mode=0775,dir_mode=0775,iocharset=utf8,vers=${SMB_VERSION:-3.0},nobrl,cache=none,rw"
+
+networks:
+  media_net:
+    driver: bridge

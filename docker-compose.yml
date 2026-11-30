@@ -1,0 +1,243 @@
+services:
+  # ==========================================
+  # 1. Jellyfin - 影音媒體伺服器 (直接讀取 SMB 分類片庫)
+  # ==========================================
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+      # 若透過反向代理或區網需要固定回報網址，可取消下行註解並填入實際網址
+      # - JELLYFIN_PublishedServerUrl=http://192.168.0.162:8096
+    volumes:
+      - jellyfin_config:/config
+      - smb_media:/data/media
+    ports:
+      - "${JELLYFIN_PORT:-8096}:8096"
+      # - 7359:7359/udp  # 選用：區網探索服務
+      # - 1900:1900/udp  # 選用：DLNA 裝置探索
+    # 未來若需開啟 Intel / AMD 硬體加速轉碼，可取消下方註解：
+    # devices:
+    #   - /dev/dri:/dev/dri
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 2. qBittorrent - BT 下載器 (下載存放於 SMB /data/media/downloads)
+  # ==========================================
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+      - WEBUI_PORT=8080
+      - TORRENTING_PORT=${QBIT_TORRENT_PORT:-6881}
+    volumes:
+      - qbittorrent_config:/config
+      - smb_media:/data/media
+    ports:
+      - "${QBIT_WEBUI_PORT:-8080}:8080"
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}"
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}/udp"
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 3. Prowlarr - 來源抓取與索引管理 (Indexer)
+  # ==========================================
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - prowlarr_config:/config
+    ports:
+      - "${PROWLARR_PORT:-9696}:9696"
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 4. Sonarr - 影集與動漫番劇自動化歸檔 (/data/media/TV-Show 與 TV-Show-Anime)
+  # ==========================================
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - sonarr_config:/config
+      - smb_media:/data/media
+    ports:
+      - "${SONARR_PORT:-8989}:8989"
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 5. Radarr - 電影與動畫劇場版自動化歸檔 (/data/media/Movie 與 Movie-Anime)
+  # ==========================================
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - radarr_config:/config
+      - smb_media:/data/media
+    ports:
+      - "${RADARR_PORT:-7878}:7878"
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 6. Seerr (原 Jellyseerr) - 類 Netflix 搜片與點片請求入口
+  # ==========================================
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: seerr
+    init: true
+    environment:
+      - LOG_LEVEL=info
+      - TZ=${TZ:-Asia/Taipei}
+      - PORT=5055
+    # Seerr 預設以 UID/GID 1000 (node 使用者) 執行，不支援 PUID/PGID 環境變數。
+    # 若你的主機 UID/GID 不是 1000，請取消下行註解：
+    # user: "${PUID:-1000}:${PGID:-1000}"
+    volumes:
+      - seerr_config:/app/config
+    ports:
+      - "${SEERR_PORT:-5055}:5055"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:5055/api/v1/settings/public || exit 1"]
+      start_period: 20s
+      timeout: 3s
+      interval: 15s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 7. Backup - 每日安全停機備份 6 個 Config Volume 至 SMB
+  # ==========================================
+  backup:
+    image: offen/docker-volume-backup:latest
+    container_name: jellyfin-arr-backup
+    environment:
+      - TZ=${TZ:-Asia/Taipei}
+      - BACKUP_CRON_EXPRESSION=${BACKUP_CRON:-0 4 * * *}
+      - BACKUP_FILENAME=jellyfin-arr-configs-%Y-%m-%dT%H-%M-%S.{{ .Extension }}
+      - BACKUP_PRUNING_PREFIX=jellyfin-arr-configs-
+      - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-14}
+      - BACKUP_STOP_DURING_BACKUP_LABEL=jellyfin-arr-stack
+      - BACKUP_COMPRESSION=gz
+    volumes:
+      - jellyfin_config:/backup/jellyfin_config:ro
+      - qbittorrent_config:/backup/qbittorrent_config:ro
+      - prowlarr_config:/backup/prowlarr_config:ro
+      - sonarr_config:/backup/sonarr_config:ro
+      - radarr_config:/backup/radarr_config:ro
+      - seerr_config:/backup/seerr_config:ro
+      - postgres_data:/backup/postgres_data:ro
+      - smb_config_backup:/archive
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 8. PostgreSQL 17 - 資料庫服務 (供 Jellyfin 等服務使用)
+  # ==========================================
+  postgres:
+    image: postgres:17-alpine
+    container_name: postgres
+    environment:
+      - TZ=${TZ:-Asia/Taipei}
+      - POSTGRES_USER=${POSTGRES_USER:-jellyfin}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-jellyfin}
+      - POSTGRES_DB=${POSTGRES_DB:-jellyfin}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jellyfin} -d ${POSTGRES_DB:-jellyfin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+volumes:
+  # 本機具名設定 Volume (確保 SQLite WAL 資料庫穩定不損壞)
+  jellyfin_config:
+    name: jellyfin_config
+  qbittorrent_config:
+    name: qbittorrent_config
+  prowlarr_config:
+    name: prowlarr_config
+  sonarr_config:
+    name: sonarr_config
+  radarr_config:
+    name: radarr_config
+  seerr_config:
+    name: seerr_config
+  postgres_data:
+    name: postgres_data
+
+  # SMB 影音與下載共享目錄 (//192.168.0.21/media)
+  smb_media:
+    name: smb_media
+    driver: local
+    driver_opts:
+      type: cifs
+      device: "${SMB_SHARE_PATH:?Please set SMB_SHARE_PATH in .env}"
+      o: "username=${SMB_USER:?Please set SMB_USER in .env},password=${SMB_PASS:?Please set SMB_PASS in .env},uid=${PUID:-1000},gid=${PGID:-1000},file_mode=0775,dir_mode=0775,iocharset=utf8,vers=${SMB_VERSION:-3.0},nobrl,cache=none,rw"
+
+  # SMB Config 自動備份目錄 (//192.168.0.21/docker/jellyfin-arr-stack-backups)
+  smb_config_backup:
+    name: smb_config_backup
+    driver: local
+    driver_opts:
+      type: cifs
+      device: "${SMB_BACKUP_PATH:?Please set SMB_BACKUP_PATH in .env}"
+      o: "username=${SMB_USER:?Please set SMB_USER in .env},password=${SMB_PASS:?Please set SMB_PASS in .env},uid=${PUID:-1000},gid=${PGID:-1000},file_mode=0775,dir_mode=0775,iocharset=utf8,vers=${SMB_VERSION:-3.0},nobrl,cache=none,rw"
+
+networks:
+  media_net:
+    driver: bridge
