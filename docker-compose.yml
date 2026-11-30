@@ -170,6 +170,8 @@ services:
       - radarr_config:/backup/radarr_config:ro
       - seerr_config:/backup/seerr_config:ro
       - postgres_data:/backup/postgres_data:ro
+      - lidarr_config:/backup/lidarr_config:ro
+      - jackett_config:/backup/jackett_config:ro
       - smb_config_backup:/archive
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/localtime:/etc/localtime:ro
@@ -203,6 +205,48 @@ services:
       - media_net
     restart: unless-stopped
 
+  # ==========================================
+  # 9. Lidarr - 音樂自動化歸檔 (/data/media/Music)
+  # ==========================================
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+    volumes:
+      - lidarr_config:/config
+      - smb_media:/data/media
+    ports:
+      - "${LIDARR_PORT:-8686}:8686"
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
+  # ==========================================
+  # 10. Jackett - 索引代理 (Indexer Proxy)
+  # ==========================================
+  jackett:
+    image: lscr.io/linuxserver/jackett:latest
+    container_name: jackett
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Taipei}
+      - AUTO_UPDATE=true
+    volumes:
+      - jackett_config:/config
+    ports:
+      - "${JACKETT_PORT:-9117}:9117"
+    labels:
+      - "docker-volume-backup.stop-during-backup=jellyfin-arr-stack"
+    networks:
+      - media_net
+    restart: unless-stopped
+
 volumes:
   # 本機具名設定 Volume (確保 SQLite WAL 資料庫穩定不損壞)
   jellyfin_config:
@@ -219,6 +263,10 @@ volumes:
     name: seerr_config
   postgres_data:
     name: postgres_data
+  lidarr_config:
+    name: lidarr_config
+  jackett_config:
+    name: jackett_config
 
   # SMB 影音與下載共享目錄 (//192.168.0.21/media)
   smb_media:
